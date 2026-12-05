@@ -22,5 +22,19 @@ docker compose -f docker-compose.production.yml up -d --build
 
 For local development: `uv sync` and then `uv run main.py`.
 
+### Code layout
+| File | What it does |
+| --- | --- |
+| `main.py` | Entry point: loads the features and starts the bot |
+| `sn41bot/config.py` | Env vars (validated at startup), role names, file paths |
+| `sn41bot/core.py` | Bot instance, logging, shared helpers, error handlers, `!sync_commands_here` |
+| `sn41bot/roles.py` | Clan role-set buttons and `/cambiaruolo` |
+| `sn41bot/welcome.py` | Welcome DM and role buttons on join, goodbye message on leave |
+| `sn41bot/voice.py` | Numbered voice rooms |
+| `sn41bot/antispam.py` | Repeated-message filter |
+
+### Checks
+`uv run ruff check .` and `uv run pytest`. Both run in GitHub Actions on every pull request.
+
 ### Deploy
 Production deploys automatically through Dokploy on every push to `master`.
