@@ -66,17 +66,51 @@ goodbye_phrases_file = './goodbye_phrases.txt'
 with open(goodbye_phrases_file) as f:
     goodbye_phrases = [ph.strip() for ph in f.readlines() if len(ph.strip()) > 0]
 
-msgentrydb = {}  # user_id: MsgEntry
-
 def gen_event_id(member: discord.Member):
     return f"{member.id}-{secrets.token_hex(4)}"
 
-class MsgEntry:
-    def __init__(self, msg, timestamp):
-        self.hashmsg = md5(msg.content.encode()).hexdigest()
-        self.timestamp = timestamp
-        self.n = 1
-        self.msgs = [msg]
+SPAM_MIN_TEXT_LENGTH = 10
+SPAM_WINDOW = timedelta(minutes=1)
+SPAM_TIMEOUT = timedelta(minutes=5)
+URL_RE = re.compile(r'https?://\S+', re.IGNORECASE)
+
+
+def spam_fingerprint(content: str, attachments: list[tuple[str, int]]) -> str | None:
+    """Fingerprint of what a message carries, or None if it is too small to count as spam.
+
+    Text counts from SPAM_MIN_TEXT_LENGTH characters, or whenever it contains a link.
+    Attachments count by (filename, size), so the same image posted again matches.
+    """
+    text = content.strip()
+    countable_text = len(text) >= SPAM_MIN_TEXT_LENGTH or URL_RE.search(text) is not None
+    if not countable_text and not attachments:
+        return None
+    parts = [text if countable_text else ''] + [f"{name}:{size}" for name, size in sorted(attachments)]
+    return md5('\n'.join(parts).encode()).hexdigest()
+
+
+class SpamTracker:
+    """Counts how many times in a row each user sent the same fingerprint within SPAM_WINDOW."""
+
+    def __init__(self):
+        self._entries: dict[int, tuple[str, datetime, int]] = {}  # user_id -> (fingerprint, first seen, count)
+
+    def check(self, user_id: int, fingerprint: str | None, now: datetime) -> int:
+        """Record a message and return how many times in a row it was sent (1 = first time)."""
+        if fingerprint is None:
+            self._entries.pop(user_id, None)
+            return 0
+        entry = self._entries.get(user_id)
+        if entry is None or entry[0] != fingerprint or now - entry[1] > SPAM_WINDOW:
+            self._entries[user_id] = (fingerprint, now, 1)
+            return 1
+        count = entry[2] + 1
+        self._entries[user_id] = (fingerprint, entry[1], count)
+        return count
+
+
+spam_tracker = SpamTracker()
+spam_messages: dict[int, list[discord.Message]] = {}  # user_id -> messages of the current repeated run
 
 
 # Never let the bot ping @everyone/@here or roles, even when echoing user-provided text
@@ -451,49 +485,44 @@ async def on_message_antispam(message):
         return
     if is_admin(message.author):
         return
-    if len(message.content) < 10:
-        try:
-            msgentrydb.pop(message.author.id)
-        except KeyError:
-            pass
-        return
     now = datetime.now(timezone.utc)
-    hashmsg = md5(message.content.encode()).hexdigest()
-    entry = msgentrydb.get(message.author.id)
-    if entry is not None:
-        if now - entry.timestamp > timedelta(minutes=1):
-            # Too much time passed, reset status
-            msgentrydb[message.author.id] = MsgEntry(message, now)
-        elif hashmsg == entry.hashmsg:
-            # Same message!
-            entry.n += 1
-            if entry.n >= 2:
-                # Logging
-                event_id = gen_event_id(message.author)
-                if entry.n > 2:
-                    logger.warning(f"[{event_id}] Spam - Member {message.author.name} timeouted (n={entry.n})")
-                else:
-                    logger.warning(f"[{event_id}] Spam - Member {message.author.name} triggered antispam filter (n={entry.n})")
-                # First Block
-                for msg in entry.msgs:
-                    await msg.delete()
-                await message.delete()
-                try:
-                    await message.author.send(delete_msg)
-                except Exception:
-                    logger.error(f"[{event_id}] Spam - Error sending msg to {message.author.name}")
-                entry.msgs = []
-                # Timeout and Admin Message
-                if entry.n > 2:
-                    await message.author.timeout(timedelta(minutes=5),
-                                                 reason="Spamming")
-                    channel = bot.get_channel(ADMIN_LOG_CHANNEL_ID)
-                    await channel.send(f"User {message.author.name} timeouted for repeated msg:\n{message.content}")
-        else:
-            # Not the same message, reset status
-            msgentrydb[message.author.id] = MsgEntry(message, now)
+    user_id = message.author.id
+    fingerprint = spam_fingerprint(message.content, [(a.filename, a.size) for a in message.attachments])
+    count = spam_tracker.check(user_id, fingerprint, now)
+    if count <= 1:
+        spam_messages[user_id] = [message] if count == 1 else []
+        return
+
+    event_id = gen_event_id(message.author)
+    if count > 2:
+        logger.warning(f"[{event_id}] Spam - Member {message.author.name} timeouted (n={count})")
     else:
-        msgentrydb[message.author.id] = MsgEntry(message, now)
+        logger.warning(f"[{event_id}] Spam - Member {message.author.name} triggered antispam filter (n={count})")
+
+    # Delete the whole repeated run. Each step is independent: one failure must not stop the others.
+    for msg in spam_messages.pop(user_id, []) + [message]:
+        try:
+            await msg.delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as e:
+            logger.error(f"[{event_id}] Spam - Could not delete a message from {message.author.name}: {e}")
+    try:
+        await message.author.send(delete_msg)
+    except discord.HTTPException:
+        logger.error(f"[{event_id}] Spam - Error sending msg to {message.author.name}")
+
+    if count > 2:
+        summary = (message.content or ', '.join(a.filename for a in message.attachments))[:1500]
+        try:
+            await message.author.timeout(SPAM_TIMEOUT, reason="Spamming")
+            await send_admin_log(f"User {message.author.mention} timeouted for repeated msg:\n{summary}")
+        except discord.HTTPException as e:
+            logger.error(f"[{event_id}] Spam - Could not timeout {message.author.name}: {e}")
+            await send_admin_log(
+                f"User {message.author.mention} is spamming but could not be timed out ({e.text or e.status}). "
+                f"Repeated msg:\n{summary}")
+
 
 @bot.tree.error
 async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
