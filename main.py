@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 import os
+import re
 import sys
+import asyncio
 import random
 import logging
 import secrets
-from itertools import pairwise
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from hashlib import md5
@@ -88,7 +89,8 @@ bot = commands.Bot(
 
 max_channels = 50
 
-created_channels = []  # (i, chidx)
+created_channels: dict[int, int] = {}  # room number -> channel id
+voice_lock = asyncio.Lock()  # Serializes room numbering, creation and deletion
 
 delete_msg = """Rilevati messaggi ripetuti.
 Messaggi precedenti cancellati.
@@ -339,6 +341,51 @@ async def on_member_remove(member):
     await channel.send(phrase.format(member.display_name))
 
 
+def next_room_number(used: set[int]) -> int:
+    """Lowest positive number not in use."""
+    n = 1
+    while n in used:
+        n += 1
+    return n
+
+
+def room_name_pattern(base_name: str) -> re.Pattern:
+    return re.compile(rf'^(\d+) {re.escape(base_name)}$')
+
+
+async def adopt_existing_rooms():
+    """Rebuild the room list from the server, so rooms created before a restart are tracked and cleaned up."""
+    base = bot.get_channel(DUPLICATE_VOICE_CHANNEL_ID)
+    if not isinstance(base, discord.VoiceChannel):
+        logger.error(f"Voice rooms - Duplicate voice channel {DUPLICATE_VOICE_CHANNEL_ID} not found")
+        return
+    pattern = room_name_pattern(base.name)
+    siblings = base.category.voice_channels if base.category else base.guild.voice_channels
+    async with voice_lock:
+        created_channels.clear()
+        for channel in siblings:
+            match = pattern.match(channel.name)
+            if channel.id == base.id or match is None:
+                continue
+            if not channel.members:
+                logger.info(f"Voice rooms - Deleting leftover empty room {channel.name}")
+                try:
+                    await channel.delete(reason="Leftover empty room after restart")
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException as e:
+                    logger.error(f"Voice rooms - Could not delete leftover room {channel.name}: {e}")
+                continue
+            created_channels[int(match[1])] = channel.id
+    logger.info(f"Voice rooms - Tracking {len(created_channels)} existing room(s): {sorted(created_channels)}")
+
+
+@bot.event
+async def on_ready():
+    logger.info(f"Logged in as {bot.user} ({bot.user.id})")
+    await adopt_existing_rooms()
+
+
 @bot.event
 async def on_voice_state_update(member, before, after):
     # This check is required because a on_voice_state_update fire even in case of mute/unmute.
@@ -349,34 +396,32 @@ async def on_voice_state_update(member, before, after):
 
     event_id = gen_event_id(member)
 
-    # Channel cleanup logic
-    if before.channel and before.channel.id in map(lambda x: x[1], created_channels):
-        if not before.channel.members:
-            index = next((i for i, (x, chid) in enumerate(created_channels) if chid == before.channel.id), None)
-            logger.info(f"[{event_id}] Voice state update - Channel {created_channels[index][0]} removed")
-            await before.channel.delete()
-            if index is not None:
-                created_channels.pop(index)
+    async with voice_lock:
+        # Channel cleanup logic
+        if before.channel and before.channel.id in created_channels.values() and not before.channel.members:
+            number = next(n for n, chid in created_channels.items() if chid == before.channel.id)
+            logger.info(f"[{event_id}] Voice state update - Channel {number} removed")
+            try:
+                await before.channel.delete(reason="Room empty")
+            except discord.NotFound:
+                pass  # Already deleted by hand
+            except discord.HTTPException as e:
+                logger.error(f"[{event_id}] Voice state update - Could not delete channel {number}: {e}")
+            created_channels.pop(number, None)
 
-    # Channel creation logic
-    if after.channel and after.channel.id == DUPLICATE_VOICE_CHANNEL_ID:
+        # Channel creation logic
+        if not (after.channel and after.channel.id == DUPLICATE_VOICE_CHANNEL_ID):
+            return
         if len(created_channels) >= max_channels:
             logger.info(f"[{event_id}] Voice state update - Reached max channel number with Member {member.display_name} try")
-            await member.move_to(None)
             try:
+                await member.move_to(None)
                 await member.send(f"Vile marrano! Limite stanze a {max_channels}! 🗿🗿🗿")
-            except Exception:
+            except discord.HTTPException:
                 pass
             return
 
-        already_numbers = sorted([0] + [x for x, _ in created_channels])
-        for s, e in pairwise(already_numbers):
-            if e - s > 1:
-                new_number = s + 1
-                break
-        else:
-            new_number = already_numbers[-1] + 1
-
+        new_number = next_room_number(set(created_channels))
         logger.info(f"[{event_id}] Voice state update - Member {member.display_name} created Channel {new_number}")
         new_channel = await after.channel.guild.create_voice_channel(
             name=f"{new_number} {after.channel.name}",
@@ -384,9 +429,17 @@ async def on_voice_state_update(member, before, after):
             overwrites=after.channel.overwrites,
             position=after.channel.position + new_number,
         )
-
-        created_channels.append((new_number, new_channel.id))
-        await member.move_to(new_channel)
+        created_channels[new_number] = new_channel.id
+        try:
+            await member.move_to(new_channel)
+        except discord.HTTPException as e:
+            # Typically the member left voice before the room was ready: don't leave an empty room behind.
+            logger.info(f"[{event_id}] Voice state update - Could not move {member.display_name} ({e}), removing Channel {new_number}")
+            try:
+                await new_channel.delete(reason="Member left before being moved")
+            except discord.HTTPException:
+                pass
+            created_channels.pop(new_number, None)
 
 
 @bot.listen('on_message')
