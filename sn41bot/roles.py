@@ -1,12 +1,14 @@
 """Role assignment: clan role-set buttons and /cambiaruolo."""
+import re
 from collections import OrderedDict
+from typing import Any
 
 import discord
 from discord import app_commands
 from discord.ui import Button, View
 
 from . import config
-from .core import bot, gen_event_id, is_admin, logger, send_admin_log
+from .core import bot, gen_event_id, get_text_channel, is_admin, logger, send_admin_log
 
 MAX_BUTTONS = 25  # Discord limit: 5 rows x 5 buttons
 
@@ -44,7 +46,7 @@ def clan_role_names(rolesets: OrderedDict[str, list[str]]) -> set[str]:
     return {name for rolenames in rolesets.values() for name in rolenames}
 
 
-async def warn_illegal_attempt(user: discord.abc.User, event_id: str, admin_msg: str):
+async def warn_illegal_attempt(user: discord.User | discord.Member, event_id: str, admin_msg: str):
     try:
         await user.send(
             "**ATTENZIONE!** E' stato rilevato un tentativo illegale di cambio utente.\n"
@@ -64,7 +66,7 @@ class RolesetButton(discord.ui.DynamicItem[Button], template=r'roleset:(?P<membe
         super().__init__(Button(label=clan[:80], custom_id=f"roleset:{member_id}:{clan}"[:100]))
 
     @classmethod
-    async def from_custom_id(cls, interaction: discord.Interaction, item: Button, match, /):
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str], /):
         return cls(int(match['member_id']), match['clan'])
 
     async def _finish(self, interaction: discord.Interaction):
@@ -80,6 +82,8 @@ class RolesetButton(discord.ui.DynamicItem[Button], template=r'roleset:(?P<membe
     async def callback(self, interaction: discord.Interaction):
         event_id = gen_event_id(interaction.user)
         guild = interaction.guild
+        if guild is None:  # Role buttons are only ever posted in the server
+            return
         target_mention = f"<@{self.member_id}>"
 
         if not isinstance(interaction.user, discord.Member) or not is_admin(interaction.user):
@@ -125,9 +129,10 @@ class RolesetButton(discord.ui.DynamicItem[Button], template=r'roleset:(?P<membe
         if rolenames is None:
             await interaction.followup.send(f"Il gruppo {self.clan} non esiste più. Usa /cambiaruolo.", ephemeral=True)
             return
-        target_roles = [discord.utils.get(guild.roles, name=name) for name in rolenames]
-        if None in target_roles:
-            missing = [n for n, r in zip(rolenames, target_roles, strict=True) if r is None]
+        found = {name: discord.utils.get(guild.roles, name=name) for name in rolenames}
+        target_roles = [role for role in found.values() if role is not None]
+        missing = [name for name, role in found.items() if role is None]
+        if missing:
             await interaction.followup.send(f"Ruoli mancanti: {', '.join(missing)}", ephemeral=True)
             await send_admin_log(f"Assegnazione ruoli fallita, ruoli mancanti: {', '.join(missing)}")
             return
@@ -151,7 +156,7 @@ class RolesetButton(discord.ui.DynamicItem[Button], template=r'roleset:(?P<membe
         logger.info(f"[{event_id}] Roleset - User {interaction.user.display_name} set role {self.clan} to {member.display_name}")
         await interaction.followup.send(f"Fatto: {member.display_name} → {self.clan}", ephemeral=True)
         await self._finish(interaction)
-        channel = bot.get_channel(config.ASSIGNROLE_TEXT_CHANNEL_ID)
+        channel = get_text_channel(config.ASSIGNROLE_TEXT_CHANNEL_ID)
         if channel is not None:
             await channel.send(
                 f"L'utente {member.mention} è stato assegnato da {interaction.user.mention} al gruppo {self.clan}!")
@@ -188,9 +193,13 @@ async def send_changerole_msg_with(awaitable_func, user: discord.Member, **kwarg
 async def cambiaruolo(interaction: discord.Interaction, user: discord.Member):
     target_user = user  # The decorators expect explicitly a user argument.
     event_id = gen_event_id(interaction.user)
-    channel = bot.get_channel(config.ASSIGNROLE_TEXT_CHANNEL_ID)
+    channel = get_text_channel(config.ASSIGNROLE_TEXT_CHANNEL_ID)
+    if channel is None:
+        await interaction.response.send_message("Canale assegnazione ruoli non trovato, avvisa un admin.", ephemeral=True)
+        return
     if interaction.channel != channel:
-        logger.info(f"[{event_id}] /cambiaruolo - Member {interaction.user.display_name} used /cambiaruolo in the wrong channel {interaction.channel.name}")
+        wrong_channel = getattr(interaction.channel, 'name', 'unknown')
+        logger.info(f"[{event_id}] /cambiaruolo - Member {interaction.user.display_name} used /cambiaruolo in the wrong channel {wrong_channel}")
         # noinspection PyUnresolvedReferences
         await interaction.response.send_message(f"Non puoi usare /cambiaruolo fuori da {channel.name}!", ephemeral=True)
         return

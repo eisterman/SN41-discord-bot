@@ -4,7 +4,7 @@ import random
 import discord
 
 from . import config
-from .core import bot, gen_event_id, logger
+from .core import bot, gen_event_id, get_text_channel, logger
 from .roles import send_changerole_msg_with
 
 join_message = \
@@ -31,7 +31,7 @@ async def on_member_join(member: discord.Member):
     except Exception:
         logger.error(f"[{event_id}] on_member_Join - Error sending message to {member.name}")
     # Apparizione messaggio di selezione ruolo
-    channel = bot.get_channel(config.ASSIGNROLE_TEXT_CHANNEL_ID)
+    channel = get_text_channel(config.ASSIGNROLE_TEXT_CHANNEL_ID)
     if channel is None:
         logger.error(f"[{event_id}] on_member_join - Role assignment channel {config.ASSIGNROLE_TEXT_CHANNEL_ID} not found")
         return
@@ -39,10 +39,10 @@ async def on_member_join(member: discord.Member):
 
 
 @bot.listen('on_member_remove')
-async def on_member_remove(member):
+async def on_member_remove(member: discord.Member):
     event_id = gen_event_id(member)
     logger.info(f"[{event_id}] on_member_remove - Member {member.display_name} leaved the server")
-    channel = bot.get_channel(config.GENERAL_TEXT_CHANNEL_ID)
+    channel = get_text_channel(config.GENERAL_TEXT_CHANNEL_ID)
     if channel is None:
         logger.error(f"[{event_id}] on_member_remove - General channel {config.GENERAL_TEXT_CHANNEL_ID} not found")
         return

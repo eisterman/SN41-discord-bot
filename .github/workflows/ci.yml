@@ -16,5 +16,7 @@ jobs:
       - run: uv sync --frozen
       - name: Lint
         run: uv run ruff check .
+      - name: Type check
+        run: uv run ty check
       - name: Tests
         run: uv run pytest

@@ -34,7 +34,7 @@ For local development: `uv sync` and then `uv run main.py`.
 | `sn41bot/antispam.py` | Repeated-message filter |
 
 ### Checks
-`uv run ruff check .` and `uv run pytest`. Both run in GitHub Actions on every pull request.
+`uv run ruff check .`, `uv run ty check` and `uv run pytest`. All three run in GitHub Actions on every pull request.
 
 ### Deploy
 Production deploys automatically through Dokploy on every push to `master`.

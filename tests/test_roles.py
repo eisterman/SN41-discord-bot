@@ -39,7 +39,9 @@ def test_clan_role_names():
 
 def test_custom_id_round_trip():
     button = roles.RolesetButton(1234, 'CLAN_A')
+    assert button.item.custom_id is not None
     match = roles.RolesetButton.__discord_ui_compiled_template__.fullmatch(button.item.custom_id)
+    assert match is not None
     assert match.groupdict() == {'member_id': '1234', 'clan': 'CLAN_A'}
 
 
@@ -50,10 +52,12 @@ def _guild(member):
 
 
 @pytest.fixture(autouse=True)
-def quiet_discord(monkeypatch):
-    monkeypatch.setattr(roles, 'send_admin_log', AsyncMock())
+def admin_log(monkeypatch):
+    log = AsyncMock()
+    monkeypatch.setattr(roles, 'send_admin_log', log)
     monkeypatch.setattr(roles.bot, 'get_channel', lambda _id: None)
     monkeypatch.setattr(discord.utils, 'get', lambda it, name: next((r for r in it if r.name == name), None))
+    return log
 
 
 async def test_admin_press_swaps_only_clan_roles():
@@ -74,7 +78,7 @@ async def test_admin_press_swaps_only_clan_roles():
     inter.message.delete.assert_awaited()
 
 
-async def test_non_admin_press_is_refused_and_message_kept():
+async def test_non_admin_press_is_refused_and_message_kept(admin_log):
     guild, _ = _guild(None)
     user = MagicMock(spec=discord.Member, roles=[], display_name='u', mention='<@5>', id=5, send=AsyncMock())
     inter = MagicMock(user=user, guild=guild)
@@ -85,4 +89,4 @@ async def test_non_admin_press_is_refused_and_message_kept():
 
     inter.response.send_message.assert_awaited()
     inter.message.delete.assert_not_awaited()
-    roles.send_admin_log.assert_awaited()
+    admin_log.assert_awaited()
