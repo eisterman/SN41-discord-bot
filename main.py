@@ -98,7 +98,7 @@ In caso di domande o falsi positivi, contattare @eisterman"""
 
 
 CLAN_ANCHOR_LOW = "SN41 COMMUNITY"  # Clan roles sit between these two roles in the role list
-CLAN_ANCHOR_HIGH = "COMMODORO"
+CLAN_ANCHOR_HIGH = "AMBASCIATORE"
 MAIN_CLAN = "[SN41]"
 GUEST_ROLE = "OSPITI"
 MAX_BUTTONS = 25  # Discord limit: 5 rows x 5 buttons
