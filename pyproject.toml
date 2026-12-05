@@ -11,6 +11,26 @@ classifiers = [
 ]
 
 dependencies = [
-    "discord-py[voice]>=2.6.4",
-    "audioop-lts>=0.2.2",
+    "discord-py>=2.6.4",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+    "ty>=1.0.0",
+]
+
+[tool.ruff]
+line-length = 140
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
