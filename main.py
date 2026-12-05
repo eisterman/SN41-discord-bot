@@ -97,56 +97,165 @@ Ulteriori invii dello stesso messaggio di seguito risulteranno in un timeout di 
 In caso di domande o falsi positivi, contattare @eisterman"""
 
 
-def get_rolesets(guild: discord.Guild):
-    names = [role.name for role in guild.roles]
-    lnicom_i = names.index("SN41 COMMUNITY")
-    commod_i = names.index("COMMODORO")
-    clans_name = ['[SN41]'] + list(reversed(names[lnicom_i+1:commod_i]))  # From older to newer
+CLAN_ANCHOR_LOW = "SN41 COMMUNITY"  # Clan roles sit between these two roles in the role list
+CLAN_ANCHOR_HIGH = "COMMODORO"
+MAIN_CLAN = "[SN41]"
+GUEST_ROLE = "OSPITI"
+MAX_BUTTONS = 25  # Discord limit: 5 rows x 5 buttons
+
+
+class RolesetError(Exception):
+    """The server's roles don't match what the role-set logic expects."""
+
+
+def get_rolesets(guild: discord.Guild) -> OrderedDict[str, list[str]]:
+    """Map each button label to the role names it assigns. Raises RolesetError if anchor roles are missing."""
+    names = [role.name for role in guild.roles]  # Bottom to top
+    missing = [n for n in (CLAN_ANCHOR_LOW, CLAN_ANCHOR_HIGH) if n not in names]
+    if missing:
+        raise RolesetError(f"Ruoli mancanti nel server: {', '.join(missing)}")
+    low_i, high_i = sorted((names.index(CLAN_ANCHOR_LOW), names.index(CLAN_ANCHOR_HIGH)))
+    clans_name = [MAIN_CLAN] + list(reversed(names[low_i + 1:high_i]))  # From older to newer
     out = OrderedDict()
     for clan_name in clans_name:
-        out[clan_name] = [clan_name, "SN41 COMMUNITY"]
-    out["OSPITI"] = ["OSPITI"]
+        out[clan_name] = [clan_name, CLAN_ANCHOR_LOW]
+    out[GUEST_ROLE] = [GUEST_ROLE]
+    if len(out) > MAX_BUTTONS:
+        logger.warning(f"Rolesets - {len(out)} role sets, only the first {MAX_BUTTONS} get a button")
+        out = OrderedDict(list(out.items())[:MAX_BUTTONS])
     return out
 
 
-class RolesetButton(Button):
-    def __init__(self, clanname, rolenames: list[str], member: discord.Member,
-                 original_interaction: discord.Interaction | None = None):
-        self._member = member
-        self._rolenames = rolenames
-        self._ointeraction = original_interaction
-        super().__init__(label=clanname)
+def clan_role_names(rolesets: OrderedDict[str, list[str]]) -> set[str]:
+    """Every role managed by the role-set buttons. Other roles a member has are never touched."""
+    return {name for rolenames in rolesets.values() for name in rolenames}
+
+
+async def send_admin_log(msg: str):
+    channel = bot.get_channel(ADMIN_LOG_CHANNEL_ID)
+    if channel is None:
+        logger.error(f"Admin log channel {ADMIN_LOG_CHANNEL_ID} not found, message lost: {msg}")
+        return
+    try:
+        await channel.send(msg)
+    except discord.HTTPException:
+        logger.exception("Could not send to the admin log channel")
+
+
+async def warn_illegal_attempt(user: discord.abc.User, event_id: str, admin_msg: str):
+    try:
+        await user.send(
+            "**ATTENZIONE!** E' stato rilevato un tentativo illegale di cambio utente.\n"
+            "Tale azione e' stata reportata agli amministratori."
+        )
+    except discord.HTTPException:
+        logger.error(f"[{event_id}] Error sending msg to {user.name}")
+    await send_admin_log(admin_msg)
+
+
+class RolesetButton(discord.ui.DynamicItem[Button], template=r'roleset:(?P<member_id>\d+):(?P<clan>.+)'):
+    """Persistent button: member and clan live in the custom_id, so it keeps working after a restart."""
+
+    def __init__(self, member_id: int, clan: str):
+        self.member_id = member_id
+        self.clan = clan
+        super().__init__(Button(label=clan[:80], custom_id=f"roleset:{member_id}:{clan}"[:100]))
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: Button, match, /):
+        return cls(int(match['member_id']), match['clan'])
+
+    async def _finish(self, interaction: discord.Interaction):
+        """Remove the buttons once the assignment is done (or can't ever be done)."""
+        if interaction.message is not None and interaction.message.flags.ephemeral:
+            await interaction.edit_original_response(view=None)
+        elif interaction.message is not None:
+            try:
+                await interaction.message.delete()
+            except discord.NotFound:
+                pass
 
     async def callback(self, interaction: discord.Interaction):
         event_id = gen_event_id(interaction.user)
-        if not is_admin(interaction.user):
-            logger.warning(f"[{event_id}] Roleset - User {interaction.user.display_name} ILLEGALLY tried to set the role {self.label} to {self._member.mention}")
-            channel = bot.get_channel(ADMIN_LOG_CHANNEL_ID)
-            await interaction.message.delete()
-            msg = (
-                f"**ATTENZIONE!** UTENTE {interaction.user.mention} HA TENTATO DI CAMBIARE I RUOLI "
-                f"(set to {self.label}) ALL'UTENTE {self._member.mention} IN MANIERA ILLEGALE!"
-            )
-            try:
-                await interaction.user.send(
-                    "**ATTENZIONE!** E' stato rilevato un tentativo illegale di cambio utente.\n"
-                    "Tale azione e' stata reportata agli amministratori."
-                )
-            except Exception:
-                logger.error(f"[{event_id}] Roleset - Error sending msg to {interaction.user.name}")
-            await channel.send(msg)
-            return
-        if self._ointeraction is None:
-            await interaction.message.delete()
-        else:
-            await self._ointeraction.delete_original_response()
-        logger.info(f"[{event_id}] Roleset - User {interaction.user.display_name} set role {self.label} to {self._member.mention}")
         guild = interaction.guild
+        target_mention = f"<@{self.member_id}>"
+
+        if not isinstance(interaction.user, discord.Member) or not is_admin(interaction.user):
+            logger.warning(f"[{event_id}] Roleset - User {interaction.user.display_name} ILLEGALLY tried to set the role {self.clan} to {target_mention}")
+            await interaction.response.send_message("Non hai i permessi per assegnare ruoli.", ephemeral=True)
+            await warn_illegal_attempt(
+                interaction.user, event_id,
+                f"**ATTENZIONE!** UTENTE {interaction.user.mention} HA TENTATO DI CAMBIARE I RUOLI "
+                f"(set to {self.clan}) ALL'UTENTE {target_mention} IN MANIERA ILLEGALE!"
+            )
+            return
+
+        # Deferred update: the original response stays the message holding the buttons, so _finish can edit it.
+        await interaction.response.defer()
+
+        member = guild.get_member(self.member_id)
+        if member is None:
+            try:
+                member = await guild.fetch_member(self.member_id)
+            except discord.NotFound:
+                logger.info(f"[{event_id}] Roleset - Member {self.member_id} is no longer in the server")
+                await interaction.followup.send(f"L'utente {target_mention} non è più nel server.", ephemeral=True)
+                await self._finish(interaction)
+                return
+
+        if is_admin(member):
+            logger.warning(f"[{event_id}] Roleset - User {interaction.user.display_name} tried to change roles of the Administrator {member.display_name}")
+            await interaction.followup.send("Non puoi cambiare i ruoli di un amministratore.", ephemeral=True)
+            await send_admin_log(
+                f"**ATTENZIONE!** UTENTE {interaction.user.mention} HA TENTATO DI CAMBIARE I RUOLI "
+                f"ALL'UTENTE {member.mention} NONOSTANTE SIA IN UN GRUPPO AMMINISTRATORE!"
+            )
+            return
+
+        try:
+            rolesets = get_rolesets(guild)
+        except RolesetError as e:
+            logger.error(f"[{event_id}] Roleset - {e}")
+            await interaction.followup.send(f"Configurazione ruoli non valida: {e}", ephemeral=True)
+            await send_admin_log(f"Assegnazione ruoli fallita: {e}")
+            return
+        rolenames = rolesets.get(self.clan)
+        if rolenames is None:
+            await interaction.followup.send(f"Il gruppo {self.clan} non esiste più. Usa /cambiaruolo.", ephemeral=True)
+            return
+        target_roles = [discord.utils.get(guild.roles, name=name) for name in rolenames]
+        if None in target_roles:
+            missing = [n for n, r in zip(rolenames, target_roles) if r is None]
+            await interaction.followup.send(f"Ruoli mancanti: {', '.join(missing)}", ephemeral=True)
+            await send_admin_log(f"Assegnazione ruoli fallita, ruoli mancanti: {', '.join(missing)}")
+            return
+
+        managed_names = clan_role_names(rolesets)
+        to_remove = [r for r in member.roles if r.name in managed_names and r not in target_roles]
+        to_add = [r for r in target_roles if r not in member.roles]
+        reason = f"Role set {self.clan} by {interaction.user.display_name}"
+        try:
+            if to_remove:
+                await member.remove_roles(*to_remove, reason=reason)
+            if to_add:
+                await member.add_roles(*to_add, reason=reason)
+        except discord.HTTPException as e:
+            logger.error(f"[{event_id}] Roleset - Failed to set {self.clan} to {member.display_name}: {e}")
+            await interaction.followup.send(
+                f"Non sono riuscito a cambiare i ruoli ({e.text or e.status}). "
+                "Controlla che il ruolo del bot sia sopra i ruoli dei clan.", ephemeral=True)
+            return
+
+        logger.info(f"[{event_id}] Roleset - User {interaction.user.display_name} set role {self.clan} to {member.display_name}")
+        await interaction.followup.send(f"Fatto: {member.display_name} → {self.clan}", ephemeral=True)
+        await self._finish(interaction)
         channel = bot.get_channel(ASSIGNROLE_TEXT_CHANNEL_ID)
-        roles_to_assign = [discord.utils.get(guild.roles, name=rolename) for rolename in self._rolenames]
-        await self._member.edit(roles=roles_to_assign)
-        msg = f"L'utente {self._member.mention} è stato assegnato da {interaction.user.mention} al gruppo {self.label}!"
-        await channel.send(msg)
+        if channel is not None:
+            await channel.send(
+                f"L'utente {member.mention} è stato assegnato da {interaction.user.mention} al gruppo {self.clan}!")
+
+
+bot.add_dynamic_items(RolesetButton)
 
 
 def is_admin(user: discord.Member) -> bool:
@@ -157,16 +266,16 @@ def ac_check_if_admin(interaction: discord.Interaction) -> bool:
     return is_admin(interaction.user)
 
 
-async def send_changerole_msg_with(
-        awaitable_func,
-        user: discord.Member,
-        original_interaction: discord.Interaction | None = None,
-        **kwargs
-):
+async def send_changerole_msg_with(awaitable_func, user: discord.Member, **kwargs):
+    try:
+        rolesets = get_rolesets(user.guild)
+    except RolesetError as e:
+        logger.error(f"Rolesets - Cannot build role buttons for {user.display_name}: {e}")
+        await send_admin_log(f"Impossibile creare i pulsanti ruolo per {user.mention}: {e}")
+        return
     view = View(timeout=None)
-    rolesets = get_rolesets(user.guild)
-    for clanname, rolenames in rolesets.items():
-        view.add_item(RolesetButton(clanname, rolenames, user, original_interaction))
+    for clanname in rolesets:
+        view.add_item(RolesetButton(user.id, clanname))
     msg = (
         f"E' entrato il nuovo utente {user.mention} ! Che ruolo dobbiamo assegnargli?"
     )
@@ -189,24 +298,16 @@ async def cambiaruolo(interaction: discord.Interaction, user: discord.Member):
         return
     if is_admin(target_user):
         logger.warning(f"[{event_id}] /cambiaruolo - Member {interaction.user.display_name} tried to change role to the Administrator {target_user.display_name}")
-        channel = bot.get_channel(ADMIN_LOG_CHANNEL_ID)
-        try:
-            await interaction.user.send(
-                "**ATTENZIONE!** E' stato rilevato un tentativo illegale di cambio utente.\n"
-                "Tale azione e' stata reportata agli amministratori.\n\n"
-                "Distinti saluti,\n~SN41 Bot~"
-            )
-        except Exception:
-            logger.error(f"[{event_id}] /cambiaruolo - Error sending msg to {interaction.user.name}")
-        msg = (
+        await interaction.response.send_message("Non puoi cambiare i ruoli di un amministratore.", ephemeral=True)
+        await warn_illegal_attempt(
+            interaction.user, event_id,
             f"**ATTENZIONE!** UTENTE {interaction.user.mention} HA TENTATO DI CAMBIARE I RUOLI "
             f"ALL'UTENTE {target_user.mention} NONOSTANTE SIA IN UN GRUPPO AMMINISTRATORE!"
         )
-        await channel.send(msg)
         return
     logger.info(f"[{event_id}] /cambiaruolo - Member {interaction.user.display_name} asked a change role message for {target_user.display_name}")
     # noinspection PyUnresolvedReferences
-    await send_changerole_msg_with(interaction.response.send_message, target_user, interaction, ephemeral=True)
+    await send_changerole_msg_with(interaction.response.send_message, target_user, ephemeral=True)
 
 
 @bot.event
@@ -223,6 +324,9 @@ async def on_member_join(member: discord.Member):
         logger.error(f"[{event_id}] on_member_Join - Error sending message to {member.name}")
     # Apparizione messaggio di selezione ruolo
     channel = bot.get_channel(ASSIGNROLE_TEXT_CHANNEL_ID)
+    if channel is None:
+        logger.error(f"[{event_id}] on_member_join - Role assignment channel {ASSIGNROLE_TEXT_CHANNEL_ID} not found")
+        return
     await send_changerole_msg_with(channel.send, member)
 
 
