@@ -21,7 +21,7 @@ def test_role_sets() -> None:
     assert main.role_names_of(sets[1]) == {"CLAN_A", "SN41 COMMUNITY"}
     assert main.role_names_of(main.Guest()) == {"OSPITI"}
     assert len(main.role_sets(["SN41 COMMUNITY", *(f"C{i}" for i in range(40)), "AMBASCIATORE"])) == main.MAX_BUTTONS
-    with pytest.raises(ValueError, match="AMBASCIATORE"):
+    with pytest.raises(ValueError, match="not in list"):
         main.role_sets(["SN41 COMMUNITY"])
 
 
