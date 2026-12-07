@@ -236,6 +236,8 @@ async def on_voice_state_update(member: discord.Member, before: discord.VoiceSta
             return
         if len(existing) >= MAX_ROOMS:
             await member.move_to(None)
+            with suppress(discord.HTTPException):
+                await member.send(f"Vile marrano! Limite stanze a {MAX_ROOMS}! 🗿🗿🗿")
             return
         number = next(n for n in range(1, MAX_ROOMS + 2) if n not in existing)
         room = await hub.guild.create_voice_channel(

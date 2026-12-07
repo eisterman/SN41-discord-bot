@@ -97,6 +97,15 @@ async def test_concurrent_joins_get_distinct_rooms(hub: MagicMock) -> None:
     assert sorted(main.rooms(hub)) == [1, 2]
 
 
+async def test_room_limit_sends_easter_egg(hub: MagicMock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main, "MAX_ROOMS", 0)
+    joiner = member()
+    joiner.send = AsyncMock()
+    await main.on_voice_state_update(joiner, state(None), state(hub))
+    joiner.move_to.assert_awaited_with(None)
+    assert "Vile marrano" in joiner.send.call_args.args[0]
+
+
 async def test_failed_move_deletes_room(hub: MagicMock) -> None:
     await main.on_voice_state_update(member(can_move=False), state(None), state(hub))
     hub.guild.voice_channels[-1].delete.assert_awaited()
