@@ -168,12 +168,14 @@ bot.add_dynamic_items(RoleButton)
 @discord.app_commands.default_permissions(move_members=True)
 @discord.app_commands.guild_only()
 async def cambiaruolo(interaction: discord.Interaction, user: discord.Member) -> None:
+    if interaction.channel_id != ROLES_ID:  # One place for every role change
+        await interaction.response.send_message(f"Usa /cambiaruolo solo in <#{ROLES_ID}>!", ephemeral=True)
+        return
     if not is_admin(interaction.user) or is_admin(user):
         await interaction.response.send_message("Non hai i permessi per questa assegnazione.", ephemeral=True)
         return
     text, view = role_prompt(user)
-    await channel(ROLES_ID, discord.TextChannel).send(text, view=view)
-    await interaction.response.send_message("Fatto.", ephemeral=True)
+    await interaction.response.send_message(text, view=view)
 
 
 @bot.listen()

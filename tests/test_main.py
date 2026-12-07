@@ -1,12 +1,16 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
 
 import main
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 ROLE_NAMES = ["@everyone", "OSPITI", "SN41 COMMUNITY", "CLAN_B", "CLAN_A", "AMBASCIATORE", "[SN41]", "AMMIRAGLIO", "Booster"]
 
@@ -51,6 +55,14 @@ async def test_non_admin_press_is_refused(monkeypatch: pytest.MonkeyPatch) -> No
     await main.RoleButton(1234, "CLAN_A").callback(interaction)
     interaction.response.send_message.assert_awaited()
     admin_log.send.assert_awaited()
+
+
+async def test_cambiaruolo_only_in_role_channel() -> None:
+    interaction = MagicMock(channel_id=999)
+    interaction.response.send_message = AsyncMock()
+    callback = cast("Callable[[MagicMock, MagicMock], Awaitable[None]]", main.cambiaruolo.callback)
+    await callback(interaction, MagicMock(spec=discord.Member))
+    assert f"<#{main.ROLES_ID}>" in interaction.response.send_message.call_args.args[0]
 
 
 def test_room_number() -> None:
