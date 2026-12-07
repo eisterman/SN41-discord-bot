@@ -20,7 +20,7 @@ Install Docker on your server and run:
 docker compose -f docker-compose.production.yml up -d --build
 ```
 
-For local development: `uv sync` and then `uv run main.py`.
+For local development (Python 3.14, picked up from `.python-version`): `uv sync` and then `uv run main.py`.
 
 ### Code layout
 Everything is in `main.py` (about 230 lines): config, clan role buttons and `/cambiaruolo`, welcome/goodbye, voice rooms, anti-spam.

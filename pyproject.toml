@@ -3,7 +3,7 @@ name = "sn41-discord-bot"
 version = "0.2.0"
 description = "A Discord bot for SN41"
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
@@ -11,7 +11,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "discord-py>=2.6.4",
+    "discord-py>=2.7.1",
 ]
 
 [dependency-groups]
@@ -24,7 +24,7 @@ dev = [
 
 [tool.ruff]
 line-length = 140
-target-version = "py313"
+target-version = "py314"
 
 [tool.ruff.lint]
 # Everything on, then opt out with a reason. Includes the rules that catch typical AI-written code:
@@ -58,3 +58,9 @@ all = "error"
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# Every warning is an error, so new deprecations surface early. The one exception is inside discord.py 2.7.1
+# itself (asyncio.iscoroutinefunction, removed in Python 3.16): nothing to fix on our side until upstream does.
+filterwarnings = [
+    "error",
+    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:discord",
+]
