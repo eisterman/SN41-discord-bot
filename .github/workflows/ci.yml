@@ -13,7 +13,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.32"
-          python-version: "3.13"  # Same as the Docker image
+          python-version: "3.14"  # Same as the Docker image
       - run: uv sync --frozen
       - name: Lint
         run: uv run ruff check .

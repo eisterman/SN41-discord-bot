@@ -132,7 +132,7 @@ class RoleButton(discord.ui.DynamicItem[discord.ui.Button[discord.ui.View]], tem
 
     @classmethod
     @override
-    async def from_custom_id(cls, _interaction: discord.Interaction, _item: discord.ui.Item[Any], match: re.Match[str], /) -> "RoleButton":
+    async def from_custom_id(cls, _interaction: discord.Interaction, _item: discord.ui.Item[Any], match: re.Match[str], /) -> RoleButton:
         return cls(int(match["member"]), match["label"])
 
     @override
