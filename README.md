@@ -20,7 +20,14 @@ Install Docker on your server and run:
 docker compose -f docker-compose.production.yml up -d --build
 ```
 
-For local development: `uv sync` and then `uv run main.py`.
+For local development (Python 3.14, picked up from `.python-version`): `uv sync` and then `uv run main.py`.
+
+### Code layout
+Everything is in `main.py` (about 230 lines): config, clan role buttons and `/cambiaruolo`, welcome/goodbye, voice rooms, anti-spam.
+Voice rooms are derived from channel names (`<n> <hub name>`), so the bot keeps no state that a restart could lose.
+
+### Checks
+`uv run ruff check .`, `uv run ruff format --check .`, `uv run ty check` and `uv run pytest`. All of them run in GitHub Actions on every pull request.
 
 ### Deploy
 Production deploys automatically through Dokploy on every push to `master`.

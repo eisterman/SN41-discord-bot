@@ -3,7 +3,7 @@ name = "sn41-discord-bot"
 version = "0.2.0"
 description = "A Discord bot for SN41"
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 classifiers = [
     "Programming Language :: Python :: 3",
     "License :: OSI Approved :: MIT License",
@@ -11,6 +11,56 @@ classifiers = [
 ]
 
 dependencies = [
-    "discord-py[voice]>=2.6.4",
-    "audioop-lts>=0.2.2",
+    "discord-py>=2.7.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.8",
+    "ty>=1.0.0",
+]
+
+[tool.ruff]
+line-length = 140
+target-version = "py314"
+
+[tool.ruff.lint]
+# Everything on, then opt out with a reason. Includes the rules that catch typical AI-written code:
+# BLE001 (blind except), PLC0415 (import inside function), ANN401 (Any), ERA001 (commented-out code),
+# FIX/TD (leftover TODOs), C901/PLR09xx (too many branches/statements/returns), SIM/RET/PIE (redundant code).
+select = ["ALL"]
+ignore = [
+    "D",       # Docstrings only where they add something
+    "COM812",  # Conflicts with the formatter
+    "S311",    # random is fine for goodbye phrases
+    "RUF001",  # Italian text uses typographic characters
+    "CPY001",  # No per-file license headers
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 6
+
+[tool.ruff.lint.pylint]
+max-branches = 6
+max-returns = 3
+max-statements = 25
+max-args = 4
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "S106", "PLR2004", "SLF001", "INP001"]
+
+[tool.ty.rules]
+all = "error"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Every warning is an error, so new deprecations surface early. The one exception is inside discord.py 2.7.1
+# itself (asyncio.iscoroutinefunction, removed in Python 3.16): nothing to fix on our side until upstream does.
+filterwarnings = [
+    "error",
+    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:discord",
 ]
